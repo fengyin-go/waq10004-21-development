@@ -28,6 +28,42 @@
       </span>
     </p>
 
+    <section v-if="todoPanel" class="todo-panel" data-testid="todo-panel">
+      <h3 class="panel-title">{{ todoPanel.title }}</h3>
+      <p v-if="!todoPanel.items.length" class="panel-empty">{{ todoPanel.emptyText }}</p>
+      <article v-for="item in todoPanel.items" :key="item.key" class="todo-item" :data-testid="`todo-${item.key}`">
+        <strong class="todo-title">{{ item.title }}</strong>
+        <ul class="todo-lines">
+          <li v-for="line in item.lines" :key="line">{{ line }}</li>
+        </ul>
+        <div v-if="item.actions.length" class="row-actions">
+          <button
+            v-for="action in item.actions"
+            :key="action.testid"
+            class="link"
+            type="button"
+            :data-testid="action.testid"
+            @click="runTodoAction(action)"
+          >
+            {{ action.label }}
+          </button>
+        </div>
+      </article>
+      <div v-if="todoPanel.lookup" class="lookup-bar">
+        <input
+          v-model="lookupNo"
+          :placeholder="todoPanel.lookup.placeholder"
+          :data-testid="`${todoPanel.lookup.testid}-input`"
+        />
+        <button class="btn" type="button" :data-testid="`${todoPanel.lookup.testid}-run`" @click="runLookup">
+          {{ todoPanel.lookup.label }}
+        </button>
+      </div>
+      <ul v-if="lookupLines.length" class="lookup-result" data-testid="dispatch-lookup-result">
+        <li v-for="line in lookupLines" :key="line">{{ line }}</li>
+      </ul>
+    </section>
+
     <form class="filter-bar" @submit.prevent="reload">
       <label v-for="field in filterFields" :key="field" class="filter-item">
         <span>{{ field }}</span>
@@ -46,7 +82,7 @@
         </tr>
       </thead>
       <tbody>
-        <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
+        <tr v-for="row in displayRows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
           <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
           <td>{{ row.status }}</td>
           <td class="row-actions">
@@ -69,6 +105,37 @@
         </tr>
       </tbody>
     </table></div>
+    <p v-if="rows.length > MAX_DISPLAY_ROWS" class="table-cap" data-testid="rows-cap">
+      共 {{ rows.length }} 条匹配，仅显示前 {{ MAX_DISPLAY_ROWS }} 条，可用查询条件缩小范围
+    </p>
+
+    <section v-if="emptyInfo" class="empty-panel" data-testid="empty-state-panel">
+      <h3 class="panel-title">{{ emptyInfo.title }}</h3>
+      <p class="panel-desc">{{ emptyInfo.description }}</p>
+      <ul v-if="emptyInfo.notes?.length" class="panel-notes">
+        <li v-for="note in emptyInfo.notes" :key="note">{{ note }}</li>
+      </ul>
+      <div v-if="emptyInfo.fields?.length" class="empty-fields">
+        <label v-for="field in emptyInfo.fields" :key="field.key" class="filter-item">
+          <span>{{ field.label }}</span>
+          <input
+            v-model="emptyValues[field.key]"
+            :placeholder="field.placeholder"
+            :data-testid="`empty-field-${field.key}`"
+          />
+        </label>
+      </div>
+      <div v-if="emptyInfo.actions.length" class="page-actions">
+        <template v-for="action in emptyInfo.actions" :key="action.testid">
+          <RouterLink v-if="action.to" :to="action.to" class="btn" :data-testid="action.testid">
+            {{ action.label }}
+          </RouterLink>
+          <button v-else class="btn primary" type="button" :data-testid="action.testid" @click="runEmptyAction(action)">
+            {{ action.label }}
+          </button>
+        </template>
+      </div>
+    </section>
 
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
@@ -88,6 +155,7 @@
 
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
+      <span v-if="noticeMessage" class="notice-text" data-testid="notice">{{ noticeMessage }}</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
     </footer>
   </section>
@@ -99,22 +167,35 @@ import { computed, onMounted, ref } from 'vue'
 import {
   createEntry,
   downloadEntries,
+  emptyStateFor,
   listEntries,
   moduleMeta,
   runAction as applyAction,
+  todoPanelFor,
 } from '@/api/local-service'
-import type { EntryRow } from '@/data/types'
+import type { EmptyStateAction, EmptyStateInfo, EntryRow, TodoAction, TodoPanel } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
+const noticeMessage = ref('')
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const emptyInfo = ref<EmptyStateInfo | null>(null)
+const emptyValues = ref<Record<string, string>>({})
+const todoPanel = ref<TodoPanel | null>(null)
+const lookupNo = ref('')
+const lookupLines = ref<string[]>([])
+
+// 渲染上限：大量记录时只渲染前若干行，保证查询与空态切换在性能预算内完成。
+const MAX_DISPLAY_ROWS = 200
+const displayRows = computed(() => rows.value.slice(0, MAX_DISPLAY_ROWS))
+
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -176,6 +257,44 @@ async function runAction(action: string, row: EntryRow) {
   }
 }
 
+async function runEmptyAction(action: EmptyStateAction) {
+  errorMessage.value = ''
+  noticeMessage.value = ''
+  if (!action.run) return
+  try {
+    const result = await action.run({ ...emptyValues.value })
+    if (result.ok) {
+      noticeMessage.value = result.message
+    } else {
+      errorMessage.value = result.message
+    }
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+async function runTodoAction(action: TodoAction) {
+  errorMessage.value = ''
+  noticeMessage.value = ''
+  try {
+    const result = await action.run()
+    if (result.ok) {
+      noticeMessage.value = result.message
+    } else {
+      errorMessage.value = result.message
+    }
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+function runLookup() {
+  errorMessage.value = ''
+  lookupLines.value = todoPanel.value?.lookup?.run(lookupNo.value) ?? []
+}
+
 let requestNumber = 0
 async function reload() {
   const current = ++requestNumber
@@ -185,6 +304,10 @@ async function reload() {
     if (current !== requestNumber) return
     rows.value = payload.items
     total.value = payload.total
+    const info = payload.items.length === 0 ? emptyStateFor(meta.key, { ...filters.value }) : null
+    emptyInfo.value = info
+    emptyValues.value = Object.fromEntries((info?.fields ?? []).map((field) => [field.key, field.default ?? '']))
+    todoPanel.value = todoPanelFor(meta.key)
   } catch (error) {
     if (current === requestNumber) errorMessage.value = error instanceof Error ? error.message : '业务列表读取失败'
   }

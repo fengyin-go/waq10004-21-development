@@ -43,3 +43,16 @@ export function domainFor(key: string) {
   if (!domain) throw new Error(`没有登记名为 ${key} 的本地领域模块`)
   return domain
 }
+
+// 各模块可选的领域钩子：共享页面与本地服务通过这里取用，不写业务判断。
+import type { EmptyStateInfo, EntryRow, TodoPanel } from '@/data/types'
+
+export interface OptionalDomainHooks {
+  afterMutation?: (row: EntryRow) => void
+  emptyState?: (filters: Record<string, string>) => EmptyStateInfo | null
+  todoPanel?: () => TodoPanel
+}
+
+export function optionalHooks(key: string): OptionalDomainHooks {
+  return domainFor(key) as unknown as OptionalDomainHooks
+}

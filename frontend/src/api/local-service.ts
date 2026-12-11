@@ -1,7 +1,7 @@
 import { MODULE_BY_KEY } from '@/data/modules'
 import { allRows, listRows, resetRows, saveRows } from '@/data/local-store'
-import type { ActionResult, EntryRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
-import { domainFor } from '@/domain'
+import type { ActionResult, EmptyStateInfo, EntryRow, ModuleMeta, OverviewResult, PageResult, TodoPanel } from '@/data/types'
+import { domainFor, optionalHooks } from '@/domain'
 
 // 会写进数据的「往回走」动作：命中就把这条记录标成异常态，看板上能一眼看出来。
 const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
@@ -45,6 +45,8 @@ export function createEntry(key: string, values: Record<string, string>): Action
     abnormal: false,
   }
   saveRows(key, [...rows, entry])
+  // 领域钩子：登记后让关联模块同步（如干扰记录补交后更新缺日补测单）。
+  optionalHooks(key).afterMutation?.(entry)
   return { ok: true, message: `${meta.entity}已登记` }
 }
 
@@ -76,12 +78,24 @@ export function runAction(key: string, id: number, action: string): ActionResult
   const next = [...rows]
   next[index] = updated
   saveRows(key, next)
+  // 领域钩子：状态流转后同步（如撤回实报后缺段重新打开）。
+  optionalHooks(key).afterMutation?.(updated)
   return { ok: true, message: `${meta.entity}已${action}，当前状态「${target}」` }
 }
 
 export function resetModule(key: string): PageResult {
   resetRows(key)
   return listEntries(key)
+}
+
+// 空态处置：查询结果为 0 时由领域模块给出（如干扰记录的未报日期）。
+export function emptyStateFor(key: string, filters: Record<string, string>): EmptyStateInfo | null {
+  return optionalHooks(key).emptyState?.(filters) ?? null
+}
+
+// 模块待办：如恢复样地的缺日出队申请。
+export function todoPanelFor(key: string): TodoPanel | null {
+  return optionalHooks(key).todoPanel?.() ?? null
 }
 
 function csvCell(value: unknown): string {
